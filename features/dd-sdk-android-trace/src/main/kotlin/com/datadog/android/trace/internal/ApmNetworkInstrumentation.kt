@@ -7,6 +7,7 @@
 package com.datadog.android.trace.internal
 
 import com.datadog.android.api.InternalLogger
+import com.datadog.android.api.SdkCore
 import com.datadog.android.api.instrumentation.network.HttpRequestInfo
 import com.datadog.android.api.instrumentation.network.HttpRequestInfoBuilder
 import com.datadog.android.api.instrumentation.network.HttpResponseInfo
@@ -74,6 +75,10 @@ class ApmNetworkInstrumentation internal constructor(
     private val rumContextPropagator = RumContextPropagator { internalSdkCore }
     private val internalSdkCore: InternalSdkCore?
         get() = sdkCoreReference.get() as? InternalSdkCore
+
+    /** The SDK core instance, if available. */
+    val sdkCore: SdkCore?
+        get() = sdkCoreReference.get()
 
     /** Reference to the SDK core instance. */
     val sdkCoreReference: SdkReference = SdkReference(sdkInstanceName) {

@@ -21,6 +21,7 @@ import okhttp3.Call
 import okhttp3.Interceptor
 import okhttp3.Protocol
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.BeforeEach
@@ -120,7 +121,10 @@ internal class ApmInstrumentationOkHttpAdapterTest {
         val response = testedInterceptor.intercept(mockChain)
 
         // Then
-        verify(mockApmNetworkInstrumentation).onRequest(any<OkHttpRequestInfo>())
+        argumentCaptor<OkHttpRequestInfo> {
+            verify(mockApmNetworkInstrumentation).onRequest(capture())
+            assertThat(firstValue.originalRequest).isSameAs(fakeRequest)
+        }
         verify(mockApmNetworkInstrumentation).onResponseSucceeded(
             eq(fakeTracingState),
             any<OkHttpHttpResponseInfo>()
@@ -250,6 +254,149 @@ internal class ApmInstrumentationOkHttpAdapterTest {
             testedInterceptor.intercept(mockChain)
         }
     }
+
+    // region upstream interceptor data preservation
+
+    @Test
+    fun `M pass chain request to onRequest W intercept() { upstream adds headers }`(
+        @IntForgery(min = 200, max = 300) statusCode: Int,
+        @StringForgery headerValue: String
+    ) {
+        // Given
+        val upstreamRequest = fakeRequest.newBuilder()
+            .addHeader("Authorization", headerValue)
+            .build()
+        whenever(mockChain.request()) doReturn upstreamRequest
+
+        val modifiedRequest = upstreamRequest.newBuilder().addHeader("x-trace", "123").build()
+        val modifiedRequestInfo = OkHttpRequestInfo(modifiedRequest)
+        val mockRequestBuilder = mockRequestInfoBuilder(modifiedRequestInfo)
+        val fakeTracingState = RequestTracingState(
+            tracedRequestInfoBuilder = mockRequestBuilder,
+            isSampled = true
+        )
+        whenever(mockApmNetworkInstrumentation.onRequest(any())) doReturn fakeTracingState
+
+        val fakeResponse = forgeResponse(statusCode)
+        whenever(mockChain.proceed(any())) doReturn fakeResponse
+
+        // When
+        testedInterceptor.intercept(mockChain)
+
+        // Then
+        argumentCaptor<OkHttpRequestInfo> {
+            verify(mockApmNetworkInstrumentation).onRequest(capture())
+            assertThat(firstValue.originalRequest.header("Authorization")).isEqualTo(headerValue)
+        }
+        argumentCaptor<Request> {
+            verify(mockChain).proceed(capture())
+            assertThat(firstValue.header("Authorization")).isEqualTo(headerValue)
+            assertThat(firstValue.header("x-trace")).isEqualTo("123")
+        }
+    }
+
+    @Test
+    fun `M pass chain request to onRequest W intercept() { upstream adds tags }`(
+        @IntForgery(min = 200, max = 300) statusCode: Int,
+        @StringForgery tagValue: String
+    ) {
+        // Given
+        val upstreamRequest = fakeRequest.newBuilder()
+            .tag(String::class.java, tagValue)
+            .build()
+        whenever(mockChain.request()) doReturn upstreamRequest
+
+        val modifiedRequest = upstreamRequest.newBuilder().addHeader("x-trace", "123").build()
+        val modifiedRequestInfo = OkHttpRequestInfo(modifiedRequest)
+        val mockRequestBuilder = mockRequestInfoBuilder(modifiedRequestInfo)
+        val fakeTracingState = RequestTracingState(
+            tracedRequestInfoBuilder = mockRequestBuilder,
+            isSampled = true
+        )
+        whenever(mockApmNetworkInstrumentation.onRequest(any())) doReturn fakeTracingState
+
+        val fakeResponse = forgeResponse(statusCode)
+        whenever(mockChain.proceed(any())) doReturn fakeResponse
+
+        // When
+        testedInterceptor.intercept(mockChain)
+
+        // Then
+        argumentCaptor<OkHttpRequestInfo> {
+            verify(mockApmNetworkInstrumentation).onRequest(capture())
+            assertThat(firstValue.originalRequest.tag(String::class.java)).isEqualTo(tagValue)
+        }
+    }
+
+    @Test
+    fun `M pass chain request to onRequest W intercept() { upstream changes URL }`(
+        @IntForgery(min = 200, max = 300) statusCode: Int,
+        @StringForgery(regex = "http(s?)://[a-z]+\\.com/[a-z]+") modifiedUrl: String
+    ) {
+        // Given
+        val upstreamRequest = Request.Builder().url(modifiedUrl).get().build()
+        whenever(mockChain.request()) doReturn upstreamRequest
+
+        val tracedRequest = upstreamRequest.newBuilder().addHeader("x-trace", "123").build()
+        val tracedRequestInfo = OkHttpRequestInfo(tracedRequest)
+        val mockRequestBuilder = mockRequestInfoBuilder(tracedRequestInfo)
+        val fakeTracingState = RequestTracingState(
+            tracedRequestInfoBuilder = mockRequestBuilder,
+            isSampled = true
+        )
+        whenever(mockApmNetworkInstrumentation.onRequest(any())) doReturn fakeTracingState
+
+        val fakeResponse = forgeResponse(statusCode)
+        whenever(mockChain.proceed(any())) doReturn fakeResponse
+
+        // When
+        testedInterceptor.intercept(mockChain)
+
+        // Then
+        argumentCaptor<OkHttpRequestInfo> {
+            verify(mockApmNetworkInstrumentation).onRequest(capture())
+            assertThat(firstValue.url).isEqualTo(modifiedUrl)
+        }
+        argumentCaptor<Request> {
+            verify(mockChain).proceed(capture())
+            assertThat(firstValue.url.toString()).isEqualTo(modifiedUrl)
+        }
+    }
+
+    @Test
+    fun `M pass chain request to onRequest W intercept() { upstream changes body }`(
+        @IntForgery(min = 200, max = 300) statusCode: Int,
+        @StringForgery bodyContent: String
+    ) {
+        // Given
+        val upstreamRequest = fakeRequest.newBuilder()
+            .post(bodyContent.toRequestBody())
+            .build()
+        whenever(mockChain.request()) doReturn upstreamRequest
+
+        val modifiedRequestInfo = OkHttpRequestInfo(upstreamRequest)
+        val mockRequestBuilder = mockRequestInfoBuilder(modifiedRequestInfo)
+        val fakeTracingState = RequestTracingState(
+            tracedRequestInfoBuilder = mockRequestBuilder,
+            isSampled = true
+        )
+        whenever(mockApmNetworkInstrumentation.onRequest(any())) doReturn fakeTracingState
+
+        val fakeResponse = forgeResponse(statusCode)
+        whenever(mockChain.proceed(any())) doReturn fakeResponse
+
+        // When
+        testedInterceptor.intercept(mockChain)
+
+        // Then
+        argumentCaptor<OkHttpRequestInfo> {
+            verify(mockApmNetworkInstrumentation).onRequest(capture())
+            assertThat(firstValue.originalRequest.method).isEqualTo("POST")
+            assertThat(firstValue.originalRequest.body).isNotNull
+        }
+    }
+
+    // endregion
 
     private fun forgeResponse(statusCode: Int): Response {
         return Response.Builder()

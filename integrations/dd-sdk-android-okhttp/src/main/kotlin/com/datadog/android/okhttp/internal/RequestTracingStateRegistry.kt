@@ -5,16 +5,29 @@
  */
 package com.datadog.android.okhttp.internal
 
+import com.datadog.android.api.InternalLogger
 import com.datadog.android.trace.internal.net.RequestTracingState
 import okhttp3.Call
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.function.BiFunction
 
-internal class RequestTracingStateRegistry {
+internal class RequestTracingStateRegistry(
+    private val internalLogger: InternalLogger
+) {
     private val requestTracingStateByCall = ConcurrentHashMap<Call, RequestTracingState>()
 
     fun register(call: Call) {
+        if (requestTracingStateByCall.size >= MAX_TRACKED_CALLS) {
+            internalLogger.log(
+                InternalLogger.Level.ERROR,
+                InternalLogger.Target.MAINTAINER,
+                { WARNING_MAX_TRACKED_CALLS },
+                onlyOnce = true
+            )
+            return
+        }
+
         val taggedRequest = OkHttpRequestInfoBuilder(call.request().newBuilder())
             .addTag(UUID::class.java, UUID.randomUUID())
 
@@ -29,4 +42,12 @@ internal class RequestTracingStateRegistry {
     fun get(call: Call): RequestTracingState? = requestTracingStateByCall[call]
 
     fun remove(call: Call): RequestTracingState? = requestTracingStateByCall.remove(call)
+
+    internal companion object {
+        internal const val MAX_TRACKED_CALLS = 256
+        internal const val WARNING_MAX_TRACKED_CALLS =
+            "RequestTracingStateRegistry: max tracked calls ($MAX_TRACKED_CALLS) reached. " +
+                "New calls will not be tracked. This may indicate a leak — " +
+                "ensure callEnd/callFailed events are firing."
+    }
 }

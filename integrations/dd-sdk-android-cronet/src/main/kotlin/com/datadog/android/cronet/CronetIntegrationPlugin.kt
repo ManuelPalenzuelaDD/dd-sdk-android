@@ -25,8 +25,6 @@ import java.util.concurrent.TimeUnit
  * Configures Datadog network instrumentation on this [CronetEngine.Builder].
  * Returns a [CronetIntegrationPlugin] that can be further configured before calling [CronetIntegrationPlugin.build].
  *
- * @param apmInstrumentationConfiguration optional APM tracing configuration. When provided, trace spans
- * will be created for HTTP requests and tracing headers will be injected for first-party hosts.
  * @param rumInstrumentationConfiguration optional RUM configuration. When provided, HTTP requests
  * will be automatically tracked as RUM resources with timing information.
  * @param apmInstrumentationConfiguration optional APM tracing configuration. When provided, trace spans

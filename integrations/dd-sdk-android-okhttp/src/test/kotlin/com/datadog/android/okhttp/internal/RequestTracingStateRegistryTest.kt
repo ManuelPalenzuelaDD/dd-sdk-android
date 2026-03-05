@@ -6,9 +6,11 @@
 
 package com.datadog.android.okhttp.internal
 
+import com.datadog.android.api.InternalLogger
 import com.datadog.android.api.instrumentation.network.HttpRequestInfoBuilder
 import com.datadog.android.api.instrumentation.network.tag
 import com.datadog.android.trace.internal.net.RequestTracingState
+import com.datadog.android.utils.verifyLog
 import com.datadog.tools.unit.forge.BaseConfigurator
 import fr.xgouchet.elmyr.annotation.StringForgery
 import fr.xgouchet.elmyr.junit5.ForgeConfiguration
@@ -25,6 +27,7 @@ import org.mockito.junit.jupiter.MockitoExtension
 import org.mockito.junit.jupiter.MockitoSettings
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.verifyNoInteractions
 import org.mockito.kotlin.whenever
 import org.mockito.quality.Strictness
 import java.util.UUID
@@ -45,11 +48,14 @@ internal class RequestTracingStateRegistryTest {
     @StringForgery(regex = "http(s?)://[a-z]+\\.com/[a-z]+")
     lateinit var fakeUrl: String
 
+    @Mock
+    lateinit var mockInternalLogger: InternalLogger
+
     @BeforeEach
     fun `set up`() {
         val fakeRequest = Request.Builder().url(fakeUrl).build()
         whenever(mockCall.request()) doReturn fakeRequest
-        testedRegistry = RequestTracingStateRegistry()
+        testedRegistry = RequestTracingStateRegistry(mockInternalLogger)
     }
 
     @Test
@@ -218,5 +224,39 @@ internal class RequestTracingStateRegistryTest {
         // Then
         assertThat(result).isNull()
         assertThat(testedRegistry.get(mockCall)).isNull()
+    }
+
+    @Test
+    fun `M log warning and not register W register() { max tracked calls reached }`() {
+        // Given
+        repeat(RequestTracingStateRegistry.MAX_TRACKED_CALLS) { index ->
+            val request = Request.Builder().url("https://host$index.com/path").build()
+            val call = mock<Call> {
+                on { request() } doReturn request
+            }
+            testedRegistry.register(call)
+        }
+
+        // When
+        testedRegistry.register(mockCall)
+
+        // Then
+        mockInternalLogger.verifyLog(
+            InternalLogger.Level.ERROR,
+            InternalLogger.Target.MAINTAINER,
+            RequestTracingStateRegistry.WARNING_MAX_TRACKED_CALLS,
+            onlyOnce = true
+        )
+        assertThat(testedRegistry.get(mockCall)).isNull()
+    }
+
+    @Test
+    fun `M not log warning W register() { below max tracked calls }`() {
+        // When
+        testedRegistry.register(mockCall)
+
+        // Then
+        verifyNoInteractions(mockInternalLogger)
+        assertThat(testedRegistry.get(mockCall)).isNotNull
     }
 }

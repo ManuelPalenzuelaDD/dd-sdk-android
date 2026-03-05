@@ -98,6 +98,7 @@ public final class com/datadog/android/trace/internal/ApmNetworkInstrumentation 
 	public final fun getLocalHeaderTypes ()Ljava/util/Set;
 	public final fun getNetworkTracingScope ()Lcom/datadog/android/trace/ApmNetworkTracingScope;
 	public final fun getSampleRate ()Ljava/lang/Float;
+	public final fun getSdkCore ()Lcom/datadog/android/api/SdkCore;
 	public final fun getSdkCoreReference ()Lcom/datadog/android/core/SdkReference;
 	public final fun getTraceOrigin ()Ljava/lang/String;
 	public final fun onRequest (Lcom/datadog/android/api/instrumentation/network/HttpRequestInfo;)Lcom/datadog/android/trace/internal/net/RequestTracingState;

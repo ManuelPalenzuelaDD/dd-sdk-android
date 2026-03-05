@@ -31,8 +31,8 @@ internal class CompositeEventListener(
     ) : EventListener.Factory {
 
         override fun create(call: Call): EventListener {
-            registry.register(call)
             val listeners = delegates.map { it.create(call) }
+            registry.register(call)
             return CompositeEventListener(registry, listeners)
         }
     }

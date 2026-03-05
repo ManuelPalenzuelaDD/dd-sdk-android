@@ -5,12 +5,15 @@
  */
 package com.datadog.android.okhttp
 
+import com.datadog.android.api.InternalLogger
+import com.datadog.android.api.feature.FeatureSdkCore
 import com.datadog.android.okhttp.internal.ApmInstrumentationOkHttpAdapter
 import com.datadog.android.okhttp.internal.CompositeEventListener
 import com.datadog.android.okhttp.internal.RequestTracingStateRegistry
 import com.datadog.android.okhttp.internal.RumInstrumentationOkHttpAdapter
 import com.datadog.android.okhttp.internal.RumInstrumentationTimingsCounter
 import com.datadog.android.rum.ExperimentalRumApi
+import com.datadog.android.internal.telemetry.InternalTelemetryEvent.ApiUsage.NetworkInstrumentation.LibraryType
 import com.datadog.android.rum._RumInternalProxy
 import com.datadog.android.rum.configuration.RumNetworkInstrumentationConfiguration
 import com.datadog.android.rum.internal.net.RumNetworkInstrumentation
@@ -51,6 +54,7 @@ class OkHttpIntegrationPlugin internal constructor(
     private val apmInstrumentationConfiguration: ApmNetworkInstrumentationConfiguration?
 ) {
     private var userEventListenerFactory: EventListener.Factory? = null
+    private var builtClient: OkHttpClient? = null
 
     /**
      * Configure a single client scoped listener that will receive all analytic events for this
@@ -78,10 +82,12 @@ class OkHttpIntegrationPlugin internal constructor(
      * @return an instrumented [OkHttpClient] instance.
      */
     fun build(): OkHttpClient {
-        val rumNetworkInstrumentation = rumInstrumentationConfiguration?.let {
+        builtClient?.let { return it }
+        val rumNetworkInstrumentation = rumInstrumentationConfiguration?.let { configuration ->
             _RumInternalProxy.createRumNetworkInstrumentation(
                 OKHTTP_NETWORK_INSTRUMENTATION_NAME,
-                it
+                LibraryType.OKHTTP,
+                configuration
             )
         }
 
@@ -107,7 +113,11 @@ class OkHttpIntegrationPlugin internal constructor(
                 }
         }
 
-        val registry = RequestTracingStateRegistry()
+        val internalLogger = (rumNetworkInstrumentation?.sdkCore as? FeatureSdkCore)?.internalLogger
+            ?: (apmInstrumentation?.sdkCore as? FeatureSdkCore)?.internalLogger
+            ?: InternalLogger.UNBOUND
+
+        val registry = RequestTracingStateRegistry(internalLogger)
         @Suppress("UnsafeThirdPartyFunctionCall") // NPE cannot happen here
         delegate.eventListenerFactory(
             createEventListenerFactory(rumNetworkInstrumentation, registry)
@@ -117,6 +127,7 @@ class OkHttpIntegrationPlugin internal constructor(
             @Suppress("UnsafeThirdPartyFunctionCall") // IllegalArgumentException cannot happen here
             delegate.addInterceptor(RumInstrumentationOkHttpAdapter(rumNetworkInstrumentation, registry))
             if (distributedTracingInstrumentation != null) {
+                @Suppress("UnsafeThirdPartyFunctionCall") // IllegalArgumentException cannot happen here
                 delegate.addInterceptor(
                     ApmInstrumentationOkHttpAdapter(distributedTracingInstrumentation, registry)
                 )
@@ -130,7 +141,7 @@ class OkHttpIntegrationPlugin internal constructor(
             )
         }
 
-        return delegate.build()
+        return delegate.build().also { builtClient = it }
     }
 
     private fun createEventListenerFactory(

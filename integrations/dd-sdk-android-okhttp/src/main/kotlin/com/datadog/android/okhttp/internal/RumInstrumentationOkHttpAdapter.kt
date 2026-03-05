@@ -7,34 +7,39 @@ package com.datadog.android.okhttp.internal
 
 import com.datadog.android.api.InternalLogger
 import com.datadog.android.api.feature.FeatureSdkCore
+import com.datadog.android.api.instrumentation.network.tag
 import com.datadog.android.rum.RumAttributes
 import com.datadog.android.rum.internal.net.RumNetworkInstrumentation
 import com.datadog.android.trace.internal.net.toAttributesMap
 import okhttp3.Interceptor
 import okhttp3.Response
+import java.util.UUID
 
 internal class RumInstrumentationOkHttpAdapter(
     private val rumNetworkInstrumentation: RumNetworkInstrumentation,
     private val registry: RequestTracingStateRegistry
 ) : Interceptor {
     private val internalLogger: InternalLogger
-        get() = (rumNetworkInstrumentation.sdkCoreReference.get() as? FeatureSdkCore)?.internalLogger
+        get() = (rumNetworkInstrumentation.sdkCore as? FeatureSdkCore)?.internalLogger
             ?: InternalLogger.UNBOUND
 
     override fun intercept(chain: Interceptor.Chain): Response {
         val call = chain.call()
-        val requestInfo = registry.get(call)?.createModifiedRequestInfo()
-        val okHttpRequest = (requestInfo as? OkHttpRequestInfo)?.originalRequest
+        val request = chain.request()
+        val uuid = registry.get(call)?.createModifiedRequestInfo()?.tag(UUID::class.java)
 
-        if (okHttpRequest == null) {
+        if (uuid == null) {
             rumNetworkInstrumentation.reportInstrumentationError { "OkHttp request is missed" }
             @Suppress("UnsafeThirdPartyFunctionCall") // intercept() allows throwing IOException
-            return chain.proceed(call.request())
+            return chain.proceed(request)
         }
+
+        val taggedRequest = request.newBuilder().tag(UUID::class.java, uuid).build()
+        val requestInfo = OkHttpRequestInfo(taggedRequest)
 
         rumNetworkInstrumentation.startResource(requestInfo)
         return try {
-            chain.proceed(okHttpRequest).also { response ->
+            chain.proceed(taggedRequest).also { response ->
                 rumNetworkInstrumentation.stopResource(
                     requestInfo = requestInfo,
                     responseInfo = OkHttpHttpResponseInfo(response, internalLogger),

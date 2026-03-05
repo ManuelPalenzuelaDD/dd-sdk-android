@@ -279,4 +279,22 @@ internal class OkHttpIntegrationPluginTest {
         // Then
         assertThat(result).isSameAs(mockOkHttpClient)
     }
+
+    @Test
+    fun `M return same instance W build() twice`() {
+        // Given
+        val testedPlugin = OkHttpIntegrationPlugin(
+            mockBuilderDelegate,
+            rumInstrumentationConfiguration = null,
+            apmInstrumentationConfiguration = null
+        )
+
+        // When
+        val firstResult = testedPlugin.build()
+        val secondResult = testedPlugin.build()
+
+        // Then
+        assertThat(secondResult).isSameAs(firstResult)
+        verify(mockBuilderDelegate, times(1)).build()
+    }
 }

@@ -43,14 +43,15 @@ internal class ApmInstrumentationOkHttpAdapter(
     override fun intercept(chain: Interceptor.Chain): Response {
         val call = chain.call()
         val request = chain.request()
-        val tracingState = registry.update(call) { _, state ->
-            apmNetworkInstrumentation.onRequest(state.createModifiedRequestInfo())
+        val tracingState = registry.update(call) { _, _ ->
+            apmNetworkInstrumentation.onRequest(OkHttpRequestInfo(request))
         }
 
         @Suppress("UnsafeThirdPartyFunctionCall") // intercept() allows throwing IOException
         if (tracingState == null) return chain.proceed(request)
 
-        val processedRequest = (tracingState.createModifiedRequestInfo() as? OkHttpRequestInfo)?.originalRequest ?: request
+        val processedRequest =
+            (tracingState.createModifiedRequestInfo() as? OkHttpRequestInfo)?.originalRequest ?: request
 
         return try {
             chain.proceed(processedRequest).also { response ->
