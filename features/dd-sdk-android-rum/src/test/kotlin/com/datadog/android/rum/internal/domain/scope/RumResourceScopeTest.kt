@@ -3668,6 +3668,180 @@ internal class RumResourceScopeTest {
         }
     }
 
+    @Test
+    fun `M extract graphql errors from response body W handleEvent { body and content type present }`(
+        @Forgery kind: RumResourceKind,
+        @LongForgery(200, 600) statusCode: Long,
+        @LongForgery(0, 1024) size: Long,
+        forge: Forge
+    ) {
+        // Given
+        val operationType = forge.aValueFrom(ResourceEvent.OperationType::class.java)
+        val operationName = forge.aNullable { aString() }
+        val responseBody = """{"data":null,"errors":[{"message":"Something went wrong"}]}"""
+
+        val attributes = forge.exhaustiveAttributes(excludedKeys = fakeResourceAttributes.keys) +
+            mapOf(
+                RumAttributes.GRAPHQL_OPERATION_TYPE to operationType.toString(),
+                RumAttributes.GRAPHQL_OPERATION_NAME to operationName,
+                RumAttributes.GRAPHQL_RESPONSE_BODY to responseBody,
+                RumAttributes.GRAPHQL_RESPONSE_CONTENT_TYPE to "application/json"
+            )
+
+        mockEvent = RumRawEvent.StopResource(fakeKey, statusCode, size, kind, attributes)
+
+        // When
+        testedScope.handleEvent(mockEvent, fakeDatadogContext, mockEventWriteScope, mockWriter)
+
+        // Then
+        argumentCaptor<ResourceEvent> {
+            verify(mockWriter).write(eq(mockEventBatchWriter), capture(), eq(EventType.DEFAULT))
+            val graphql = checkNotNull(firstValue.resource.graphql)
+            assertThat(graphql.errorCount).isEqualTo(1L)
+            val errors = checkNotNull(graphql.errors)
+            assertThat(errors).hasSize(1)
+            assertThat(errors[0].message).isEqualTo("Something went wrong")
+        }
+    }
+
+    @Test
+    fun `M not extract graphql errors W handleEvent { body present but non-JSON content type }`(
+        @Forgery kind: RumResourceKind,
+        @LongForgery(200, 600) statusCode: Long,
+        @LongForgery(0, 1024) size: Long,
+        forge: Forge
+    ) {
+        // Given
+        val operationType = forge.aValueFrom(ResourceEvent.OperationType::class.java)
+        val operationName = forge.aNullable { aString() }
+        val responseBody = """{"data":null,"errors":[{"message":"Something went wrong"}]}"""
+
+        val attributes = forge.exhaustiveAttributes(excludedKeys = fakeResourceAttributes.keys) +
+            mapOf(
+                RumAttributes.GRAPHQL_OPERATION_TYPE to operationType.toString(),
+                RumAttributes.GRAPHQL_OPERATION_NAME to operationName,
+                RumAttributes.GRAPHQL_RESPONSE_BODY to responseBody,
+                RumAttributes.GRAPHQL_RESPONSE_CONTENT_TYPE to "text/html"
+            )
+
+        mockEvent = RumRawEvent.StopResource(fakeKey, statusCode, size, kind, attributes)
+
+        // When
+        testedScope.handleEvent(mockEvent, fakeDatadogContext, mockEventWriteScope, mockWriter)
+
+        // Then
+        argumentCaptor<ResourceEvent> {
+            verify(mockWriter).write(eq(mockEventBatchWriter), capture(), eq(EventType.DEFAULT))
+            val graphql = checkNotNull(firstValue.resource.graphql)
+            assertThat(graphql.errorCount).isNull()
+            assertThat(graphql.errors).isNull()
+        }
+    }
+
+    @Test
+    fun `M not extract graphql errors W handleEvent { body present but no errors in JSON }`(
+        @Forgery kind: RumResourceKind,
+        @LongForgery(200, 600) statusCode: Long,
+        @LongForgery(0, 1024) size: Long,
+        forge: Forge
+    ) {
+        // Given
+        val operationType = forge.aValueFrom(ResourceEvent.OperationType::class.java)
+        val operationName = forge.aNullable { aString() }
+        val responseBody = """{"data":{"user":{"name":"John"}}}"""
+
+        val attributes = forge.exhaustiveAttributes(excludedKeys = fakeResourceAttributes.keys) +
+            mapOf(
+                RumAttributes.GRAPHQL_OPERATION_TYPE to operationType.toString(),
+                RumAttributes.GRAPHQL_OPERATION_NAME to operationName,
+                RumAttributes.GRAPHQL_RESPONSE_BODY to responseBody,
+                RumAttributes.GRAPHQL_RESPONSE_CONTENT_TYPE to "application/json"
+            )
+
+        mockEvent = RumRawEvent.StopResource(fakeKey, statusCode, size, kind, attributes)
+
+        // When
+        testedScope.handleEvent(mockEvent, fakeDatadogContext, mockEventWriteScope, mockWriter)
+
+        // Then
+        argumentCaptor<ResourceEvent> {
+            verify(mockWriter).write(eq(mockEventBatchWriter), capture(), eq(EventType.DEFAULT))
+            val graphql = checkNotNull(firstValue.resource.graphql)
+            assertThat(graphql.errorCount).isNull()
+            assertThat(graphql.errors).isNull()
+        }
+    }
+
+    @Test
+    fun `M prefer pre-extracted errors W handleEvent { both GRAPHQL_ERRORS and body present }`(
+        @Forgery kind: RumResourceKind,
+        @LongForgery(200, 600) statusCode: Long,
+        @LongForgery(0, 1024) size: Long,
+        forge: Forge
+    ) {
+        // Given
+        val operationType = forge.aValueFrom(ResourceEvent.OperationType::class.java)
+        val operationName = forge.aNullable { aString() }
+        val errorsJson = """[{"message":"pre-extracted error"}]"""
+        val responseBody = """{"data":null,"errors":[{"message":"body error"}]}"""
+
+        val attributes = forge.exhaustiveAttributes(excludedKeys = fakeResourceAttributes.keys) +
+            mapOf(
+                RumAttributes.GRAPHQL_OPERATION_TYPE to operationType.toString(),
+                RumAttributes.GRAPHQL_OPERATION_NAME to operationName,
+                RumAttributes.GRAPHQL_ERRORS to errorsJson,
+                RumAttributes.GRAPHQL_RESPONSE_BODY to responseBody,
+                RumAttributes.GRAPHQL_RESPONSE_CONTENT_TYPE to "application/json"
+            )
+
+        mockEvent = RumRawEvent.StopResource(fakeKey, statusCode, size, kind, attributes)
+
+        // When
+        testedScope.handleEvent(mockEvent, fakeDatadogContext, mockEventWriteScope, mockWriter)
+
+        // Then
+        argumentCaptor<ResourceEvent> {
+            verify(mockWriter).write(eq(mockEventBatchWriter), capture(), eq(EventType.DEFAULT))
+            val graphql = checkNotNull(firstValue.resource.graphql)
+            assertThat(graphql.errorCount).isEqualTo(1L)
+            val errors = checkNotNull(graphql.errors)
+            assertThat(errors).hasSize(1)
+            assertThat(errors[0].message).isEqualTo("pre-extracted error")
+        }
+    }
+
+    @Test
+    fun `M remove body attributes from event context W handleEvent { body attributes present }`(
+        @Forgery kind: RumResourceKind,
+        @LongForgery(200, 600) statusCode: Long,
+        @LongForgery(0, 1024) size: Long,
+        forge: Forge
+    ) {
+        // Given
+        val operationType = forge.aValueFrom(ResourceEvent.OperationType::class.java)
+        val responseBody = """{"data":null,"errors":[{"message":"error"}]}"""
+
+        val attributes = forge.exhaustiveAttributes(excludedKeys = fakeResourceAttributes.keys) +
+            mapOf(
+                RumAttributes.GRAPHQL_OPERATION_TYPE to operationType.toString(),
+                RumAttributes.GRAPHQL_RESPONSE_BODY to responseBody,
+                RumAttributes.GRAPHQL_RESPONSE_CONTENT_TYPE to "application/json"
+            )
+
+        mockEvent = RumRawEvent.StopResource(fakeKey, statusCode, size, kind, attributes)
+
+        // When
+        testedScope.handleEvent(mockEvent, fakeDatadogContext, mockEventWriteScope, mockWriter)
+
+        // Then
+        argumentCaptor<ResourceEvent> {
+            verify(mockWriter).write(eq(mockEventBatchWriter), capture(), eq(EventType.DEFAULT))
+            val contextAttrs = firstValue.context?.additionalProperties.orEmpty()
+            assertThat(contextAttrs).doesNotContainKey(RumAttributes.GRAPHQL_RESPONSE_BODY)
+            assertThat(contextAttrs).doesNotContainKey(RumAttributes.GRAPHQL_RESPONSE_CONTENT_TYPE)
+        }
+    }
+
     // region write notification
 
     @Test

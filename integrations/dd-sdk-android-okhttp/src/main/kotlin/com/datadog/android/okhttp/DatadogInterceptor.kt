@@ -6,7 +6,6 @@
 
 package com.datadog.android.okhttp
 
-import android.util.Base64
 import com.datadog.android.api.InternalLogger
 import com.datadog.android.api.SdkCore
 import com.datadog.android.api.feature.Feature
@@ -14,9 +13,11 @@ import com.datadog.android.api.feature.FeatureSdkCore
 import com.datadog.android.core.InternalSdkCore
 import com.datadog.android.core.configuration.Configuration
 import com.datadog.android.core.sampling.Sampler
-import com.datadog.android.internal.network.GraphQLHeaders
+import com.datadog.android.okhttp.internal.OkHttpHttpResponseInfo
+import com.datadog.android.okhttp.internal.OkHttpRequestInfo
 import com.datadog.android.okhttp.internal.RumResourceAttributesProviderCompatibilityAdapter
 import com.datadog.android.okhttp.internal.buildResourceId
+import com.datadog.android.okhttp.internal.graphql.OkHttpGraphQLHelper
 import com.datadog.android.okhttp.trace.TracedRequestListener
 import com.datadog.android.okhttp.trace.TracingInterceptor
 import com.datadog.android.rum.GlobalRumMonitor
@@ -28,12 +29,12 @@ import com.datadog.android.rum.RumResourceAttributesProvider
 import com.datadog.android.rum.RumResourceKind
 import com.datadog.android.rum.RumResourceMethod
 import com.datadog.android.rum.internal.monitor.AdvancedNetworkRumMonitor
+import com.datadog.android.rum.internal.net.GraphQLExtractor
 import com.datadog.android.rum.tracking.ViewTrackingStrategy
 import com.datadog.android.trace.TraceContextInjection
 import com.datadog.android.trace.TracingHeaderType
 import com.datadog.android.trace.api.span.DatadogSpan
 import com.datadog.android.trace.api.tracer.DatadogTracer
-import okhttp3.Headers
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -103,6 +104,9 @@ open class DatadogInterceptor internal constructor(
                 sdkReference = sdkCoreReference
             )
 
+    private val graphQLExtractor = GraphQLExtractor()
+    private val okHttpGraphQLHelper = OkHttpGraphQLHelper()
+
     // region Interceptor
 
     /** @inheritdoc */
@@ -140,10 +144,7 @@ open class DatadogInterceptor internal constructor(
         }
 
         val internalLogger = (sdkCore?.internalLogger ?: InternalLogger.UNBOUND)
-        val localChain = chainWithoutDDHeaders(
-            internalLogger = internalLogger,
-            originalChain = chain
-        )
+        val localChain = okHttpGraphQLHelper.wrapChainWithoutDDHeaders(internalLogger, chain)
 
         return doIntercept(localChain, request)
     }
@@ -206,25 +207,23 @@ open class DatadogInterceptor internal constructor(
             else -> RumResourceKind.fromMimeType(mimeType)
         }
         val attributes = if (!isSampled || span == null) {
-            emptyMap<String, Any?>()
+            emptyMap()
         } else {
+            val requestInfo = OkHttpRequestInfo(request)
+            val responseInfo = OkHttpHttpResponseInfo(response, sdkCore.internalLogger)
+            val graphqlAttributes = graphQLExtractor.extractGraphQLAttributes(requestInfo)
+            val graphqlResponseAttributes = extractGraphQLResponseAttributes(
+                graphqlAttributes,
+                response,
+                responseInfo,
+                sdkCore
+            )
             buildMap {
                 put(RumAttributes.TRACE_ID, span.context().traceId.toHexString())
                 put(RumAttributes.SPAN_ID, span.context().spanId.toString())
                 put(RumAttributes.RULE_PSR, (traceSampler.getSampleRate() ?: ZERO_SAMPLE_RATE) / ALL_IN_SAMPLE_RATE)
-
-                request.headers[GraphQLHeaders.DD_GRAPHQL_NAME_HEADER.headerValue]?.let {
-                    put(RumAttributes.GRAPHQL_OPERATION_NAME, it.fromBase64())
-                }
-                request.headers[GraphQLHeaders.DD_GRAPHQL_TYPE_HEADER.headerValue]?.let {
-                    put(RumAttributes.GRAPHQL_OPERATION_TYPE, it.fromBase64())
-                }
-                request.headers[GraphQLHeaders.DD_GRAPHQL_VARIABLES_HEADER.headerValue]?.let {
-                    put(RumAttributes.GRAPHQL_VARIABLES, it.fromBase64())
-                }
-                request.headers[GraphQLHeaders.DD_GRAPHQL_PAYLOAD_HEADER.headerValue]?.let {
-                    put(RumAttributes.GRAPHQL_PAYLOAD, it.fromBase64())
-                }
+                putAll(graphqlAttributes)
+                putAll(graphqlResponseAttributes)
             }
         }
 
@@ -238,42 +237,6 @@ open class DatadogInterceptor internal constructor(
         )
     }
 
-    private fun chainWithoutDDHeaders(
-        internalLogger: InternalLogger,
-        originalChain: Interceptor.Chain
-    ): Interceptor.Chain {
-        return if (hasGraphQLHeaders(originalChain.request().headers)) {
-            object : Interceptor.Chain by originalChain {
-                override fun proceed(request: Request): Response {
-                    return try {
-                        val cleanedRequest = request.newBuilder().apply {
-                            removeGraphQLHeaders(this)
-                        }.build()
-                        return originalChain.proceed(cleanedRequest)
-                    } catch (e: IllegalStateException) {
-                        internalLogger.log(
-                            level = InternalLogger.Level.WARN,
-                            target = InternalLogger.Target.MAINTAINER,
-                            messageBuilder = { ERROR_FAILED_BUILD_REQUEST },
-                            throwable = e
-                        )
-                        originalChain.proceed(request) // fallback to the original request
-                    } catch (e: IOException) {
-                        internalLogger.log(
-                            level = InternalLogger.Level.WARN,
-                            target = InternalLogger.Target.MAINTAINER,
-                            messageBuilder = { ERROR_FAILED_BUILD_REQUEST },
-                            throwable = e
-                        )
-                        originalChain.proceed(request) // fallback to the original request
-                    }
-                }
-            }
-        } else {
-            originalChain
-        }
-    }
-
     private fun Request.Builder.safeBuild(): Request? {
         return try {
             build()
@@ -282,8 +245,31 @@ open class DatadogInterceptor internal constructor(
         }
     }
 
-    private fun removeGraphQLHeaders(requestBuilder: Request.Builder) {
-        GraphQLHeaders.values().forEach { requestBuilder.removeHeader(it.headerValue) }
+    private fun extractGraphQLResponseAttributes(
+        graphqlAttributes: Map<String, Any?>,
+        response: Response,
+        responseInfo: OkHttpHttpResponseInfo,
+        sdkCore: FeatureSdkCore
+    ): Map<String, Any?> {
+        if (graphqlAttributes.isEmpty()) return emptyMap()
+        return try {
+            @Suppress("UnsafeThirdPartyFunctionCall") // IOException, IllegalStateException
+            val body = response
+                .peekBody(GraphQLExtractor.MAX_GRAPHQL_BODY_PEEK)
+                .string()
+            mapOf(
+                RumAttributes.GRAPHQL_RESPONSE_BODY to body,
+                RumAttributes.GRAPHQL_RESPONSE_CONTENT_TYPE to responseInfo.contentType
+            )
+        } catch (@Suppress("TooGenericExceptionCaught") e: Exception) {
+            sdkCore.internalLogger.log(
+                InternalLogger.Level.WARN,
+                InternalLogger.Target.MAINTAINER,
+                { ERROR_PEEK_BODY_GRAPHQL },
+                e
+            )
+            emptyMap()
+        }
     }
 
     private fun handleThrowable(
@@ -373,22 +359,9 @@ open class DatadogInterceptor internal constructor(
         }
     }
 
-    private fun hasGraphQLHeaders(headers: Headers): Boolean {
-        return GraphQLHeaders.values().any { headers[it.headerValue] != null }
-    }
-
     private fun ResponseBody.contentLengthOrNull(): Long? {
         return contentLength().let {
             if (it < 0L) null else it
-        }
-    }
-
-    private fun String.fromBase64(): String? {
-        return try {
-            val decodedBytes = Base64.decode(this, Base64.NO_WRAP)
-            decodedBytes?.toString(Charsets.UTF_8)
-        } catch (_: IllegalArgumentException) {
-            null
         }
     }
 
@@ -469,15 +442,15 @@ open class DatadogInterceptor internal constructor(
                 "Make sure you initialized the Datadog SDK with a valid Application Id, " +
                 "and that RUM features are enabled."
 
-        internal const val ERROR_FAILED_BUILD_REQUEST =
-            "Failed to build interceptor chain after removing DD headers. Falling back to original chain."
-
         internal const val ERROR_NO_RESPONSE =
             "The request ended with no response nor any exception."
 
         internal const val ERROR_PEEK_BODY = "Unable to peek response body."
 
         internal const val ERROR_MSG_FORMAT = "OkHttp request error %s %s"
+
+        internal const val ERROR_PEEK_BODY_GRAPHQL =
+            "Failed to peek response body for GraphQL errors."
 
         internal const val UNSUPPORTED_HTTP_METHOD =
             "Unsupported HTTP method %s reported by OkHttp instrumentation, using GET instead"

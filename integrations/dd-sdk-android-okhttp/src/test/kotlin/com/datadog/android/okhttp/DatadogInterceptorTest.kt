@@ -1103,4 +1103,195 @@ internal class DatadogInterceptorTest : TracingInterceptorNotSendingSpanTest() {
     }
 
     // endregion
+
+    // region GraphQL attributes when not sampled
+
+    @Test
+    fun `M not pass GraphQL attributes W intercept() {request with GraphQL headers + not sampled}`(
+        forge: Forge,
+        @IntForgery(min = 200, max = 300) statusCode: Int,
+        @StringForgery fakeGraphQLName: String,
+        @StringForgery fakeGraphQLType: String
+    ) {
+        // Given
+        whenever(mockTraceSampler.sample(any())).thenReturn(false)
+        fakeRequest = forgeRequest(forge) { builder ->
+            builder.addHeader(GraphQLHeaders.DD_GRAPHQL_NAME_HEADER.headerValue, fakeGraphQLName.toBase64())
+            builder.addHeader(GraphQLHeaders.DD_GRAPHQL_TYPE_HEADER.headerValue, fakeGraphQLType.toBase64())
+        }
+        stubChain(mockChain, statusCode)
+
+        // When
+        testedInterceptor.intercept(mockChain)
+
+        // Then
+        inOrder(rumMonitor.mockInstance) {
+            argumentCaptor<ResourceId> {
+                verify(rumMonitor.mockInstance).startResource(
+                    capture(),
+                    eq(fakeMethod),
+                    eq(fakeUrl),
+                    eq(emptyMap())
+                )
+
+                val stopAttrsCaptor = argumentCaptor<Map<String, Any?>>()
+                verify(rumMonitor.mockInstance).stopResource(
+                    capture(),
+                    eq(statusCode),
+                    eq(fakeResponseBody.toByteArray().size.toLong()),
+                    any(),
+                    stopAttrsCaptor.capture()
+                )
+
+                val actualStopAttrs = stopAttrsCaptor.firstValue
+
+                // Neither GraphQL nor trace attributes should be present when not sampled
+                assertThat(actualStopAttrs).doesNotContainKey(RumAttributes.GRAPHQL_OPERATION_NAME)
+                assertThat(actualStopAttrs).doesNotContainKey(RumAttributes.GRAPHQL_OPERATION_TYPE)
+                assertThat(actualStopAttrs).doesNotContainKey(RumAttributes.TRACE_ID)
+                assertThat(actualStopAttrs).doesNotContainKey(RumAttributes.SPAN_ID)
+
+                assertThat(firstValue).isEqualTo(secondValue)
+                assertThat(firstValue.uuid).isEqualTo(secondValue.uuid).isNotNull
+            }
+        }
+    }
+
+    // endregion
+
+    // region GraphQL errors
+
+    @Test
+    fun `M pass raw response body W intercept() {GraphQL response with errors}`(
+        forge: Forge,
+        @IntForgery(min = 200, max = 300) statusCode: Int,
+        @StringForgery fakeGraphQLName: String,
+        @StringForgery fakeGraphQLType: String
+    ) {
+        // Given
+        fakeRequest = forgeRequest(forge) { builder ->
+            builder.addHeader(GraphQLHeaders.DD_GRAPHQL_NAME_HEADER.headerValue, fakeGraphQLName.toBase64())
+            builder.addHeader(GraphQLHeaders.DD_GRAPHQL_TYPE_HEADER.headerValue, fakeGraphQLType.toBase64())
+        }
+        val graphqlResponseBody = """{"data":null,"errors":[{"message":"Something went wrong"}]}"""
+        stubChain(mockChain) {
+            Response.Builder()
+                .request(fakeRequest)
+                .protocol(Protocol.HTTP_2)
+                .code(statusCode)
+                .message("HTTP $statusCode")
+                .body(graphqlResponseBody.toResponseBody("application/json".toMediaType()))
+                .header(TracingInterceptor.HEADER_CT, "application/json")
+                .build()
+        }
+
+        // When
+        testedInterceptor.intercept(mockChain)
+
+        // Then
+        argumentCaptor<ResourceId> {
+            val stopAttrsCaptor = argumentCaptor<Map<String, Any?>>()
+            verify(rumMonitor.mockInstance).stopResource(
+                capture(),
+                eq(statusCode),
+                any(),
+                any(),
+                stopAttrsCaptor.capture()
+            )
+
+            val actualStopAttrs = stopAttrsCaptor.firstValue
+            assertThat(actualStopAttrs[RumAttributes.GRAPHQL_OPERATION_NAME]).isEqualTo(fakeGraphQLName)
+            assertThat(actualStopAttrs[RumAttributes.GRAPHQL_OPERATION_TYPE]).isEqualTo(fakeGraphQLType)
+            assertThat(actualStopAttrs[RumAttributes.GRAPHQL_RESPONSE_BODY])
+                .isEqualTo(graphqlResponseBody)
+            assertThat(actualStopAttrs[RumAttributes.GRAPHQL_RESPONSE_CONTENT_TYPE])
+                .isEqualTo("application/json")
+        }
+    }
+
+    @Test
+    fun `M pass raw response body W intercept() {GraphQL response without errors}`(
+        forge: Forge,
+        @IntForgery(min = 200, max = 300) statusCode: Int,
+        @StringForgery fakeGraphQLName: String,
+        @StringForgery fakeGraphQLType: String
+    ) {
+        // Given
+        fakeRequest = forgeRequest(forge) { builder ->
+            builder.addHeader(GraphQLHeaders.DD_GRAPHQL_NAME_HEADER.headerValue, fakeGraphQLName.toBase64())
+            builder.addHeader(GraphQLHeaders.DD_GRAPHQL_TYPE_HEADER.headerValue, fakeGraphQLType.toBase64())
+        }
+        val graphqlResponseBody = """{"data":{"user":{"name":"John"}}}"""
+        stubChain(mockChain) {
+            Response.Builder()
+                .request(fakeRequest)
+                .protocol(Protocol.HTTP_2)
+                .code(statusCode)
+                .message("HTTP $statusCode")
+                .body(graphqlResponseBody.toResponseBody("application/json".toMediaType()))
+                .header(TracingInterceptor.HEADER_CT, "application/json")
+                .build()
+        }
+
+        // When
+        testedInterceptor.intercept(mockChain)
+
+        // Then
+        argumentCaptor<ResourceId> {
+            val stopAttrsCaptor = argumentCaptor<Map<String, Any?>>()
+            verify(rumMonitor.mockInstance).stopResource(
+                capture(),
+                eq(statusCode),
+                any(),
+                any(),
+                stopAttrsCaptor.capture()
+            )
+
+            val actualStopAttrs = stopAttrsCaptor.firstValue
+            assertThat(actualStopAttrs[RumAttributes.GRAPHQL_RESPONSE_BODY])
+                .isEqualTo(graphqlResponseBody)
+            assertThat(actualStopAttrs[RumAttributes.GRAPHQL_RESPONSE_CONTENT_TYPE])
+                .isEqualTo("application/json")
+        }
+    }
+
+    @Test
+    fun `M not pass response body W intercept() {non-GraphQL request}`(
+        @IntForgery(min = 200, max = 300) statusCode: Int
+    ) {
+        // Given
+        // No GraphQL headers on fakeRequest
+        val responseBody = """{"errors":[{"message":"Something went wrong"}]}"""
+        stubChain(mockChain) {
+            Response.Builder()
+                .request(fakeRequest)
+                .protocol(Protocol.HTTP_2)
+                .code(statusCode)
+                .message("HTTP $statusCode")
+                .body(responseBody.toResponseBody("application/json".toMediaType()))
+                .header(TracingInterceptor.HEADER_CT, "application/json")
+                .build()
+        }
+
+        // When
+        testedInterceptor.intercept(mockChain)
+
+        // Then
+        argumentCaptor<ResourceId> {
+            val stopAttrsCaptor = argumentCaptor<Map<String, Any?>>()
+            verify(rumMonitor.mockInstance).stopResource(
+                capture(),
+                eq(statusCode),
+                any(),
+                any(),
+                stopAttrsCaptor.capture()
+            )
+
+            val actualStopAttrs = stopAttrsCaptor.firstValue
+            assertThat(actualStopAttrs).doesNotContainKey(RumAttributes.GRAPHQL_RESPONSE_BODY)
+            assertThat(actualStopAttrs).doesNotContainKey(RumAttributes.GRAPHQL_RESPONSE_CONTENT_TYPE)
+        }
+    }
+
+    // endregion
 }

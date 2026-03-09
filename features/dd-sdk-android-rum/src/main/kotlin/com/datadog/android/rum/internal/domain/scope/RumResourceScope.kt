@@ -27,6 +27,7 @@ import com.datadog.android.rum.internal.instrumentation.insights.InsightsCollect
 import com.datadog.android.rum.internal.metric.networksettled.InternalResourceContext
 import com.datadog.android.rum.internal.metric.networksettled.NetworkSettledMetricResolver
 import com.datadog.android.rum.internal.monitor.StorageEvent
+import com.datadog.android.rum.internal.net.GraphQLExtractor
 import com.datadog.android.rum.internal.toError
 import com.datadog.android.rum.internal.toResource
 import com.datadog.android.rum.internal.utils.buildDDTagsString
@@ -72,6 +73,7 @@ internal class RumResourceScope(
     private val startedNanos: Long = eventTime.nanoTime
     private val networkInfo = sdkCore.networkInfo
 
+    private val graphqlExtractor = GraphQLExtractor()
     private var sent = false
     private var waitForTiming = false
     internal var stopped = false
@@ -259,7 +261,23 @@ internal class RumResourceScope(
         val graphqlPayload = rawPayload?.truncateToUtf8Bytes(MAX_GRAPHQL_PAYLOAD_SIZE_BYTES)
 
         val graphqlErrorsJson = resourceAttributes.remove(RumAttributes.GRAPHQL_ERRORS) as? String
-        val graphqlErrors = parseGraphQLErrors(graphqlErrorsJson)
+        val graphqlResponseBody = resourceAttributes.remove(RumAttributes.GRAPHQL_RESPONSE_BODY) as? String
+        val graphqlResponseContentType =
+            resourceAttributes.remove(RumAttributes.GRAPHQL_RESPONSE_CONTENT_TYPE) as? String
+
+        val graphqlErrors = if (graphqlErrorsJson != null) {
+            // Pre-extracted errors (backward compat / direct usage)
+            parseGraphQLErrors(graphqlErrorsJson)
+        } else if (graphqlResponseBody != null) {
+            val extractedJson = graphqlExtractor.extractGraphQLErrors(
+                sdkCore.internalLogger,
+                graphqlResponseContentType,
+                graphqlResponseBody
+            )
+            parseGraphQLErrors(extractedJson)
+        } else {
+            null
+        }
 
         val graphql = resolveGraphQLAttributes(
             operationType = graphqlOperationType,

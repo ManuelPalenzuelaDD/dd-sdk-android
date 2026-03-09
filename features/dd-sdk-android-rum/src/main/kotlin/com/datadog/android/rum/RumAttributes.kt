@@ -153,6 +153,18 @@ object RumAttributes {
      */
     const val GRAPHQL_ERRORS: String = "_dd.graphql.errors"
 
+    /**
+     * Raw response body for GraphQL error extraction (String).
+     * This attribute is consumed internally and removed before the event is sent.
+     */
+    const val GRAPHQL_RESPONSE_BODY: String = "_dd.graphql.response_body"
+
+    /**
+     * Content type of the GraphQL response (String).
+     * This attribute is consumed internally and removed before the event is sent.
+     */
+    const val GRAPHQL_RESPONSE_CONTENT_TYPE: String = "_dd.graphql.response_content_type"
+
     // endregion
 
     // region Error
