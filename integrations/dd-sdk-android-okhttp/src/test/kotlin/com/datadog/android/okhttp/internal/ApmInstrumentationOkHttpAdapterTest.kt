@@ -10,6 +10,7 @@ import com.datadog.android.api.InternalLogger
 import com.datadog.android.api.feature.FeatureSdkCore
 import com.datadog.android.api.instrumentation.network.HttpRequestInfoBuilder
 import com.datadog.android.core.SdkReference
+import com.datadog.android.internal.network.HttpSpec
 import com.datadog.android.trace.internal.ApmNetworkInstrumentation
 import com.datadog.android.trace.internal.net.RequestTracingState
 import com.datadog.tools.unit.forge.BaseConfigurator
@@ -391,7 +392,7 @@ internal class ApmInstrumentationOkHttpAdapterTest {
         // Then
         argumentCaptor<OkHttpRequestInfo> {
             verify(mockApmNetworkInstrumentation).onRequest(capture())
-            assertThat(firstValue.originalRequest.method).isEqualTo("POST")
+            assertThat(firstValue.originalRequest.method).isEqualTo(HttpSpec.Method.POST)
             assertThat(firstValue.originalRequest.body).isNotNull
         }
     }
